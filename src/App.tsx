@@ -534,11 +534,16 @@ export default function App() {
                 </button>
               )}
 
-              {!isBusy && !isSelfHosting && remoteOnline && remote?.isStale && (
-                <button className="btn-ghost-link" onClick={handleForceUnlock}>
-                  応答が {remote.minutesSinceUpdate} 分以上ありません（ロックを強制解除）
-                </button>
-              )}
+              {!isBusy &&
+                !isSelfHosting &&
+                remoteOnline &&
+                (remote?.isStale || remote?.status.host === config?.playerName) && (
+                  <button className="btn-ghost-link" onClick={handleForceUnlock}>
+                    {remote?.status.host === config?.playerName
+                      ? "前回の起動ロックが残っています（オフラインに戻す）"
+                      : `応答が ${remote?.minutesSinceUpdate} 分以上ありません（ロックを強制解除）`}
+                  </button>
+                )}
 
               {error && <div className="notice error">{error}</div>}
               {notice && <div className="notice ok">{notice}</div>}
