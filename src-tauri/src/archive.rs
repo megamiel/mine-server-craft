@@ -106,10 +106,12 @@ where
 
         for (idx, (abs_path, rel_str)) in files_to_pack.iter().enumerate() {
             let method = compression_for_path(abs_path);
-            let opts = SimpleFileOptions::default()
+            let mut opts = SimpleFileOptions::default()
                 .compression_method(method)
-                .compression_level(Some(1))
                 .large_file(true);
+            if method == CompressionMethod::Deflated {
+                opts = opts.compression_level(Some(1));
+            }
 
             zip.start_file(rel_str, opts)?;
             let mut src = File::open(abs_path)
