@@ -483,21 +483,35 @@ impl GitHubClient {
     }
 
     pub async fn cleanup_old_world_releases(&self, keep_count: usize) -> Result<usize> {
+        self.cleanup_old_releases_by_prefix(WORLD_TAG_PREFIX, keep_count)
+            .await
+    }
+
+    pub async fn cleanup_old_base_releases(&self, keep_count: usize) -> Result<usize> {
+        self.cleanup_old_releases_by_prefix(BASE_TAG_PREFIX, keep_count)
+            .await
+    }
+
+    async fn cleanup_old_releases_by_prefix(
+        &self,
+        prefix: &str,
+        keep_count: usize,
+    ) -> Result<usize> {
         let releases = self.list_releases().await?;
-        let mut world_releases: Vec<GitHubRelease> = releases
+        let mut matched: Vec<GitHubRelease> = releases
             .into_iter()
-            .filter(|r| r.tag_name.starts_with(WORLD_TAG_PREFIX))
+            .filter(|r| r.tag_name.starts_with(prefix))
             .collect();
 
-        // Newest tag first (tag format world-save-YYYYMMDD-HHMMSS sorts lexicographically)
-        world_releases.sort_by(|a, b| b.tag_name.cmp(&a.tag_name));
+        // Newest tag first (YYYYMMDD-HHMMSS sorts lexicographically)
+        matched.sort_by(|a, b| b.tag_name.cmp(&a.tag_name));
 
-        if world_releases.len() <= keep_count {
+        if matched.len() <= keep_count {
             return Ok(0);
         }
 
         let mut deleted = 0;
-        for old in world_releases.into_iter().skip(keep_count) {
+        for old in matched.into_iter().skip(keep_count) {
             let rel_url = format!("{}/releases/{}", self.base_url(), old.id);
             let _ = self.api.delete(&rel_url).send().await;
 

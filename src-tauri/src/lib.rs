@@ -20,6 +20,8 @@ use tokio::sync::{Mutex, watch};
 
 const MAX_LOG_LINES: usize = 500;
 const HEARTBEAT_INTERVAL_SECS: u64 = 300; // 5 minutes
+const FIXED_MAX_BACKUPS: usize = 5;
+const FIXED_SPLIT_SIZE_MB: u64 = 1500;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +55,7 @@ pub struct AppState {
     pub server_handle: Mutex<Option<ServerHandle>>,
     pub heartbeat_stop: Mutex<Option<watch::Sender<bool>>>,
     pub current_status_sha: Mutex<Option<String>>,
+    pub base_fingerprint_at_start: Mutex<Option<String>>,
     pub logs: Arc<Mutex<VecDeque<String>>>,
 }
 
@@ -64,6 +67,7 @@ impl Default for AppState {
             server_handle: Mutex::new(None),
             heartbeat_stop: Mutex::new(None),
             current_status_sha: Mutex::new(None),
+            base_fingerprint_at_start: Mutex::new(None),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
         }
     }
@@ -73,6 +77,38 @@ fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_local_data_dir()
         .map_err(|e| format!("アプリデータフォルダの取得に失敗しました: {}", e))
+}
+
+fn is_dir_writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(".msc_write_probe");
+    if fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&probe)
+        .is_ok()
+    {
+        let _ = fs::remove_file(&probe);
+        true
+    } else {
+        false
+    }
+}
+
+/// Directory for heavy data (`servers/`, `runtime/`, `tmp_sync/`).
+/// Uses the install directory (next to the executable) in release builds when writable,
+/// falling back to `app_local_data_dir` in debug builds or protected folders.
+fn storage_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if !cfg!(debug_assertions) {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                if is_dir_writable(exe_dir) {
+                    return Ok(exe_dir.to_path_buf());
+                }
+            }
+        }
+    }
+    app_data_dir(app)
 }
 
 fn emit_progress(app: &AppHandle, phase: &str, percent: f64, message: impl Into<String>) {
@@ -88,29 +124,101 @@ fn emit_progress(app: &AppHandle, phase: &str, percent: f64, message: impl Into<
 
 #[tauri::command]
 fn get_config(app: AppHandle) -> Result<AppConfig, String> {
-    let dir = app_data_dir(&app)?;
-    config::load_config(&dir).map_err(|e| e.to_string())
+    let cfg_dir = app_data_dir(&app)?;
+    let storage_dir = storage_data_dir(&app)?;
+    config::load_config(&cfg_dir, &storage_dir).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn save_config(app: AppHandle, mut cfg: AppConfig) -> Result<AppConfig, String> {
-    let dir = app_data_dir(&app)?;
-    cfg.normalize(&dir);
-    config::save_config(&dir, &cfg).map_err(|e| e.to_string())?;
+    let cfg_dir = app_data_dir(&app)?;
+    let storage_dir = storage_data_dir(&app)?;
+    cfg.normalize(&storage_dir);
+    config::save_config(&cfg_dir, &cfg).map_err(|e| e.to_string())?;
     Ok(cfg)
 }
 
 #[tauri::command]
 fn new_profile_template(app: AppHandle, index: usize) -> Result<ServerProfile, String> {
-    let dir = app_data_dir(&app)?;
+    let storage_dir = storage_data_dir(&app)?;
     let id = format!("srv-{}", Utc::now().timestamp_millis());
     let name = format!("サーバー {}", index);
-    Ok(ServerProfile::default_with_app_dir(&dir, &id, &name))
+    Ok(ServerProfile::default_with_app_dir(&storage_dir, &id, &name))
+}
+
+#[tauri::command]
+fn export_invite_code(
+    name: String,
+    owner: String,
+    repo: String,
+    token: String,
+) -> Result<String, String> {
+    config::encode_invite_code(&name, &owner, &repo, &token).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_invite_code(
+    app: AppHandle,
+    code: String,
+    player_name: Option<String>,
+) -> Result<AppConfig, String> {
+    let payload = config::decode_invite_code(&code).map_err(|e| e.to_string())?;
+    let cfg_dir = app_data_dir(&app)?;
+    let storage_dir = storage_data_dir(&app)?;
+    let mut cfg = config::load_config(&cfg_dir, &storage_dir).map_err(|e| e.to_string())?;
+
+    if let Some(pn) = player_name {
+        let trimmed = pn.trim();
+        if !trimmed.is_empty() {
+            cfg.player_name = trimmed.to_string();
+        }
+    }
+
+    if cfg.profiles.len() == 1 && !cfg.profiles[0].is_configured() {
+        let p = &mut cfg.profiles[0];
+        p.name = payload.n;
+        p.github_owner = payload.o;
+        p.github_repo = payload.r;
+        p.github_token = payload.t;
+        cfg.active_profile_id = p.id.clone();
+    } else {
+        let id = format!("srv-{}", Utc::now().timestamp_millis());
+        let mut created = ServerProfile::default_with_app_dir(&storage_dir, &id, &payload.n);
+        created.github_owner = payload.o;
+        created.github_repo = payload.r;
+        created.github_token = payload.t;
+        cfg.active_profile_id = created.id.clone();
+        cfg.profiles.push(created);
+    }
+
+    cfg.normalize(&storage_dir);
+    config::save_config(&cfg_dir, &cfg).map_err(|e| e.to_string())?;
+    Ok(cfg)
 }
 
 #[tauri::command]
 fn detect_hamachi() -> Option<String> {
     network::detect_hamachi_ip()
+}
+
+#[tauri::command]
+fn open_server_folder(app: AppHandle) -> Result<(), String> {
+    let cfg_dir = app_data_dir(&app)?;
+    let storage_dir = storage_data_dir(&app)?;
+    let cfg = config::load_config(&cfg_dir, &storage_dir).map_err(|e| e.to_string())?;
+    let profile = cfg
+        .active_profile()
+        .ok_or_else(|| "サーバープロファイルが見つかりません".to_string())?;
+    let server_dir = PathBuf::from(&profile.server_dir);
+    fs::create_dir_all(&server_dir).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&server_dir)
+            .spawn()
+            .map_err(|e| format!("フォルダを開けませんでした: {}", e))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -138,8 +246,9 @@ async fn test_github_connection(
 
 #[tauri::command]
 async fn fetch_remote_status(app: AppHandle) -> Result<RemoteStatusSnapshot, String> {
-    let dir = app_data_dir(&app)?;
-    let cfg = config::load_config(&dir).map_err(|e| e.to_string())?;
+    let cfg_dir = app_data_dir(&app)?;
+    let storage_dir = storage_data_dir(&app)?;
+    let cfg = config::load_config(&cfg_dir, &storage_dir).map_err(|e| e.to_string())?;
     if !cfg.is_active_configured() {
         return Err("このサーバーの設定が完了していません".to_string());
     }
@@ -181,8 +290,9 @@ async fn fetch_remote_status(app: AppHandle) -> Result<RemoteStatusSnapshot, Str
 
 #[tauri::command]
 async fn force_unlock(app: AppHandle) -> Result<(), String> {
-    let dir = app_data_dir(&app)?;
-    let cfg = config::load_config(&dir).map_err(|e| e.to_string())?;
+    let cfg_dir = app_data_dir(&app)?;
+    let storage_dir = storage_data_dir(&app)?;
+    let cfg = config::load_config(&cfg_dir, &storage_dir).map_err(|e| e.to_string())?;
     let profile = cfg
         .active_profile()
         .ok_or_else(|| "サーバープロファイルが見つかりません".to_string())?;
@@ -230,8 +340,9 @@ async fn start_server(app: AppHandle, state: State<'_, AppState>) -> Result<Stri
 }
 
 async fn start_server_inner(app: &AppHandle, state: &State<'_, AppState>) -> Result<String> {
-    let data_dir = app_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
-    let mut cfg = config::load_config(&data_dir)?;
+    let cfg_dir = app_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
+    let storage_dir = storage_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
+    let mut cfg = config::load_config(&cfg_dir, &storage_dir)?;
     if !cfg.is_active_configured() {
         return Err(anyhow::anyhow!("このサーバーの設定を先に完了してください"));
     }
@@ -287,12 +398,12 @@ async fn start_server_inner(app: &AppHandle, state: &State<'_, AppState>) -> Res
     let setup_res: Result<PathBuf> = async {
         // 1. Ensure Java 17
         let app_clone = app.clone();
-        let java_exe = java::ensure_java17(&data_dir, move |pct, msg| {
+        let java_exe = java::ensure_java17(&storage_dir, move |pct, msg| {
             emit_progress(&app_clone, "starting", 10.0 + pct * 0.2, msg);
         })
         .await?;
 
-        let tmp_dir = server::temp_sync_dir(&data_dir);
+        let tmp_dir = server::temp_sync_dir(&storage_dir);
         if tmp_dir.exists() {
             let _ = fs::remove_dir_all(&tmp_dir);
         }
@@ -312,6 +423,10 @@ async fn start_server_inner(app: &AppHandle, state: &State<'_, AppState>) -> Res
                     .await?;
 
                 let server_dir_clone = server_dir.clone();
+                let mods_dir = server_dir.join("mods");
+                if mods_dir.exists() {
+                    let _ = fs::remove_dir_all(&mods_dir);
+                }
                 let work_dir = tmp_dir.join("base_work");
                 fs::create_dir_all(&work_dir)?;
                 let app_ex = app.clone();
@@ -330,7 +445,7 @@ async fn start_server_inner(app: &AppHandle, state: &State<'_, AppState>) -> Res
                 if let Some(p_mut) = cfg.active_profile_mut() {
                     p_mut.installed_base_tag = base_rel.tag_name.clone();
                 }
-                let _ = config::save_config(&data_dir, &cfg);
+                let _ = config::save_config(&cfg_dir, &cfg);
             }
         }
 
@@ -396,11 +511,18 @@ async fn start_server_inner(app: &AppHandle, state: &State<'_, AppState>) -> Res
 
     emit_progress(app, "starting", 98.0, "Minecraft サーバーを起動中...");
 
+    let server_dir_fp = server_dir.clone();
+    if let Ok(fp) =
+        tokio::task::spawn_blocking(move || archive::compute_base_fingerprint(&server_dir_fp)).await
+    {
+        *state.base_fingerprint_at_start.lock().await = Some(fp);
+    }
+
     state.logs.lock().await.clear();
 
     let (log_tx, mut log_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let handle =
-        server::spawn_minecraft_server(&java_exe, &server_dir, profile.java_ram_gb, log_tx)?;
+        server::spawn_minecraft_server(&java_exe, &server_dir, cfg.java_ram_gb, log_tx)?;
     *state.server_handle.lock().await = Some(handle);
     *state.phase.lock().await = "running".to_string();
     *state.active_address.lock().await = address.clone();
@@ -487,8 +609,9 @@ async fn stop_and_save_server(app: AppHandle, state: State<'_, AppState>) -> Res
 }
 
 async fn stop_and_save_inner(app: &AppHandle, state: &State<'_, AppState>) -> Result<()> {
-    let data_dir = app_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
-    let cfg = config::load_config(&data_dir)?;
+    let cfg_dir = app_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
+    let storage_dir = storage_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
+    let mut cfg = config::load_config(&cfg_dir, &storage_dir)?;
     let profile = cfg
         .active_profile()
         .cloned()
@@ -506,17 +629,79 @@ async fn stop_and_save_inner(app: &AppHandle, state: &State<'_, AppState>) -> Re
     }
 
     *state.phase.lock().await = "uploading".to_string();
-    emit_progress(app, "uploading", 15.0, "ワールドデータを圧縮・分割中...");
 
     let server_dir = PathBuf::from(&profile.server_dir);
     let world_dir = server_dir.join("world");
-    let tmp_dir = server::temp_sync_dir(&data_dir);
+    let tmp_dir = server::temp_sync_dir(&storage_dir);
     if tmp_dir.exists() {
         let _ = fs::remove_dir_all(&tmp_dir);
     }
     fs::create_dir_all(&tmp_dir)?;
 
-    let split_bytes = profile.split_size_mb * 1024 * 1024;
+    let split_bytes = FIXED_SPLIT_SIZE_MB * 1024 * 1024;
+    let now_jst = Utc::now() + chrono::Duration::hours(9);
+    let stamp = now_jst.format("%Y%m%d-%H%M%S").to_string();
+
+    // Detect if server base (mods, config, libraries, properties) changed during the session
+    let prev_fp = state.base_fingerprint_at_start.lock().await.take();
+    let server_dir_fp = server_dir.clone();
+    let curr_fp =
+        tokio::task::spawn_blocking(move || archive::compute_base_fingerprint(&server_dir_fp))
+            .await?;
+    let base_changed = prev_fp.as_deref().map(|p| p != curr_fp).unwrap_or(false);
+
+    let mut new_base_tag: Option<String> = None;
+    if base_changed {
+        emit_progress(app, "uploading", 12.0, "変更された Mod・設定を圧縮中...");
+        let src_clone = server_dir.clone();
+        let out_dir = tmp_dir.join("base_out");
+        let app_bp = app.clone();
+        let base_parts = tokio::task::spawn_blocking(move || {
+            archive::pack_and_split(
+                &src_clone,
+                &out_dir,
+                "server-base",
+                split_bytes,
+                true,
+                move |pct, msg| {
+                    emit_progress(&app_bp, "uploading", 12.0 + pct * 0.13, msg);
+                },
+            )
+        })
+        .await??;
+
+        let base_tag = format!("{}{}", BASE_TAG_PREFIX, stamp);
+        let app_bu = app.clone();
+        gh.create_release_and_upload(
+            &base_tag,
+            &format!(
+                "Server Base {} ({})",
+                now_jst.format("%Y/%m/%d %H:%M"),
+                cfg.player_name
+            ),
+            &format!("Updated by {} at {}", cfg.player_name, now_jst.to_rfc3339()),
+            &base_parts,
+            move |pct, msg| {
+                emit_progress(&app_bu, "uploading", 25.0 + pct * 0.15, msg);
+            },
+        )
+        .await?;
+
+        let _ = gh.cleanup_old_base_releases(3).await;
+        if let Some(p_mut) = cfg.active_profile_mut() {
+            p_mut.installed_base_tag = base_tag.clone();
+        }
+        let _ = config::save_config(&cfg_dir, &cfg);
+        new_base_tag = Some(base_tag);
+    }
+
+    let world_start_pct = if base_changed { 40.0 } else { 15.0 };
+    let world_pack_span = if base_changed { 20.0 } else { 35.0 };
+    let world_ul_start = world_start_pct + world_pack_span;
+    let world_ul_span = 90.0 - world_ul_start;
+
+    emit_progress(app, "uploading", world_start_pct, "ワールドデータを圧縮・分割中...");
+
     let out_dir = tmp_dir.join("world_out");
     let app_pack = app.clone();
     let parts = tokio::task::spawn_blocking(move || {
@@ -527,14 +712,18 @@ async fn stop_and_save_inner(app: &AppHandle, state: &State<'_, AppState>) -> Re
             split_bytes,
             false,
             move |pct, msg| {
-                emit_progress(&app_pack, "uploading", 15.0 + pct * 0.35, msg);
+                emit_progress(
+                    &app_pack,
+                    "uploading",
+                    world_start_pct + pct * (world_pack_span / 100.0),
+                    msg,
+                );
             },
         )
     })
     .await??;
 
-    let now_jst = Utc::now() + chrono::Duration::hours(9);
-    let tag_name = format!("{}{}", WORLD_TAG_PREFIX, now_jst.format("%Y%m%d-%H%M%S"));
+    let tag_name = format!("{}{}", WORLD_TAG_PREFIX, stamp);
     let title = format!(
         "World Save {} ({})",
         now_jst.format("%Y/%m/%d %H:%M"),
@@ -548,7 +737,12 @@ async fn stop_and_save_inner(app: &AppHandle, state: &State<'_, AppState>) -> Re
         &format!("Saved by {} at {}", cfg.player_name, now_jst.to_rfc3339()),
         &parts,
         move |pct, msg| {
-            emit_progress(&app_ul, "uploading", 50.0 + pct * 0.4, msg);
+            emit_progress(
+                &app_ul,
+                "uploading",
+                world_ul_start + pct * (world_ul_span / 100.0),
+                msg,
+            );
         },
     )
     .await?;
@@ -556,7 +750,7 @@ async fn stop_and_save_inner(app: &AppHandle, state: &State<'_, AppState>) -> Re
     let _ = fs::remove_dir_all(&tmp_dir);
 
     emit_progress(app, "uploading", 92.0, "古いバックアップを整理中...");
-    let _ = gh.cleanup_old_world_releases(profile.max_backups).await;
+    let _ = gh.cleanup_old_world_releases(FIXED_MAX_BACKUPS).await;
 
     emit_progress(app, "uploading", 96.0, "ステータスをオフラインへ更新中...");
     let (mut remote_status, sha_now) = gh.get_status().await?;
@@ -567,6 +761,9 @@ async fn stop_and_save_inner(app: &AppHandle, state: &State<'_, AppState>) -> Re
     remote_status.last_saved_by = cfg.player_name.clone();
     remote_status.last_saved_at = Utc::now().to_rfc3339();
     remote_status.latest_world_tag = tag_name;
+    if let Some(bt) = new_base_tag {
+        remote_status.latest_base_tag = bt;
+    }
 
     gh.update_status(
         &remote_status,
@@ -607,8 +804,9 @@ async fn upload_initial_inner(
     upload_base: bool,
     upload_world: bool,
 ) -> Result<String> {
-    let data_dir = app_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
-    let mut cfg = config::load_config(&data_dir)?;
+    let cfg_dir = app_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
+    let storage_dir = storage_data_dir(app).map_err(|e| anyhow::anyhow!(e))?;
+    let mut cfg = config::load_config(&cfg_dir, &storage_dir)?;
     if !cfg.is_active_configured() {
         return Err(anyhow::anyhow!("先に基本設定を保存してください"));
     }
@@ -632,13 +830,13 @@ async fn upload_initial_inner(
     )?;
     gh.ensure_state_branch().await?;
 
-    let tmp_dir = server::temp_sync_dir(&data_dir);
+    let tmp_dir = server::temp_sync_dir(&storage_dir);
     if tmp_dir.exists() {
         let _ = fs::remove_dir_all(&tmp_dir);
     }
     fs::create_dir_all(&tmp_dir)?;
 
-    let split_bytes = profile.split_size_mb * 1024 * 1024;
+    let split_bytes = FIXED_SPLIT_SIZE_MB * 1024 * 1024;
     let now_jst = Utc::now() + chrono::Duration::hours(9);
     let stamp = now_jst.format("%Y%m%d-%H%M%S").to_string();
 
@@ -680,7 +878,7 @@ async fn upload_initial_inner(
         if let Some(p_mut) = cfg.active_profile_mut() {
             p_mut.installed_base_tag = tag;
         }
-        let _ = config::save_config(&data_dir, &cfg);
+        let _ = config::save_config(&cfg_dir, &cfg);
     }
 
     if upload_world {
@@ -765,7 +963,10 @@ pub fn run() {
             get_config,
             save_config,
             new_profile_template,
+            export_invite_code,
+            import_invite_code,
             detect_hamachi,
+            open_server_folder,
             get_runtime_snapshot,
             test_github_connection,
             fetch_remote_status,

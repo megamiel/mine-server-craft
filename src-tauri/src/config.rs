@@ -1,7 +1,81 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub const INVITE_CODE_PREFIX: &str = "MSC1:";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InvitePayload {
+    pub n: String,
+    pub o: String,
+    pub r: String,
+    pub t: String,
+}
+
+pub fn encode_invite_code(name: &str, owner: &str, repo: &str, token: &str) -> Result<String> {
+    let owner = owner.trim();
+    let repo = repo.trim();
+    let token = token.trim();
+    if owner.is_empty() || repo.is_empty() || token.is_empty() {
+        return Err(anyhow!(
+            "招待コードを作成するには GitHub オーナー名・リポジトリ名・PAT を入力してください"
+        ));
+    }
+    let name = if name.trim().is_empty() {
+        repo
+    } else {
+        name.trim()
+    };
+
+    let payload = InvitePayload {
+        n: name.to_string(),
+        o: owner.to_string(),
+        r: repo.to_string(),
+        t: token.to_string(),
+    };
+    let json = serde_json::to_vec(&payload).context("招待コードの生成に失敗しました")?;
+    let encoded = URL_SAFE_NO_PAD.encode(json);
+    Ok(format!("{}{}", INVITE_CODE_PREFIX, encoded))
+}
+
+pub fn decode_invite_code(code: &str) -> Result<InvitePayload> {
+    let trimmed = code.trim();
+    let Some(rest) = trimmed.strip_prefix(INVITE_CODE_PREFIX) else {
+        return Err(anyhow!(
+            "招待コードの形式が正しくありません（{} で始まるコードを入力してください）",
+            INVITE_CODE_PREFIX
+        ));
+    };
+
+    let compact: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return Err(anyhow!("招待コードが空です"));
+    }
+
+    let bytes = URL_SAFE_NO_PAD
+        .decode(compact.as_bytes())
+        .map_err(|_| anyhow!("招待コードのデコードに失敗しました（コードが途中で切れていないか確認してください）"))?;
+
+    let mut payload: InvitePayload = serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow!("招待コードの内容を読み取れませんでした"))?;
+
+    payload.n = payload.n.trim().to_string();
+    payload.o = payload.o.trim().to_string();
+    payload.r = payload.r.trim().to_string();
+    payload.t = payload.t.trim().to_string();
+
+    if payload.o.is_empty() || payload.r.is_empty() || payload.t.is_empty() {
+        return Err(anyhow!("招待コードに必要な情報（オーナー名・リポジトリ名・PAT）が不足しています"));
+    }
+    if payload.n.is_empty() {
+        payload.n = payload.r.clone();
+    }
+
+    Ok(payload)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +141,8 @@ impl ServerProfile {
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub player_name: String,
+    #[serde(default = "default_ram")]
+    pub java_ram_gb: u32,
     pub active_profile_id: String,
     pub profiles: Vec<ServerProfile>,
 }
@@ -117,6 +193,7 @@ impl AppConfig {
         let first = ServerProfile::default_with_app_dir(app_data_dir, "default", "サーバー 1");
         Self {
             player_name: String::new(),
+            java_ram_gb: default_ram(),
             active_profile_id: first.id.clone(),
             profiles: vec![first],
         }
@@ -147,6 +224,9 @@ impl AppConfig {
     }
 
     pub fn normalize(&mut self, app_data_dir: &Path) {
+        if self.java_ram_gb == 0 {
+            self.java_ram_gb = default_ram();
+        }
         if self.profiles.is_empty() {
             let first = ServerProfile::default_with_app_dir(app_data_dir, "default", "サーバー 1");
             self.active_profile_id = first.id.clone();
@@ -165,13 +245,13 @@ pub fn config_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("config.json")
 }
 
-pub fn load_config(app_data_dir: &Path) -> Result<AppConfig> {
-    let path = config_path(app_data_dir);
+pub fn load_config(config_dir: &Path, storage_dir: &Path) -> Result<AppConfig> {
+    let path = config_path(config_dir);
     if path.exists() {
         let content = fs::read_to_string(&path).context("Failed to read config.json")?;
 
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
-            cfg.normalize(app_data_dir);
+            cfg.normalize(storage_dir);
             return Ok(cfg);
         }
 
@@ -197,17 +277,18 @@ pub fn load_config(app_data_dir: &Path) -> Result<AppConfig> {
             profile.normalize();
             let cfg = AppConfig {
                 player_name: legacy.player_name,
+                java_ram_gb: legacy.java_ram_gb,
                 active_profile_id: profile.id.clone(),
                 profiles: vec![profile],
             };
-            let _ = save_config(app_data_dir, &cfg);
+            let _ = save_config(config_dir, &cfg);
             return Ok(cfg);
         }
 
         return Err(anyhow::anyhow!("config.json の形式を解析できませんでした"));
     }
 
-    let mut cfg = AppConfig::default_with_app_dir(app_data_dir);
+    let mut cfg = AppConfig::default_with_app_dir(storage_dir);
 
     // Optional preset.json next to executable for streamlined distribution
     if let Ok(exe_path) = std::env::current_exe() {
@@ -245,7 +326,7 @@ pub fn load_config(app_data_dir: &Path) -> Result<AppConfig> {
         }
     }
 
-    cfg.normalize(app_data_dir);
+    cfg.normalize(storage_dir);
     Ok(cfg)
 }
 
@@ -255,4 +336,53 @@ pub fn save_config(app_data_dir: &Path, cfg: &AppConfig) -> Result<()> {
     let content = serde_json::to_string_pretty(cfg).context("Failed to serialize config")?;
     fs::write(&path, content).context("Failed to write config.json")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_code_round_trip() {
+        let code = encode_invite_code(
+            "アレックスのMod鯖",
+            "megamiel",
+            "mc-alexs",
+            "github_pat_12345_ABC",
+        )
+        .unwrap();
+        assert!(code.starts_with(INVITE_CODE_PREFIX));
+        assert!(!code.contains('='));
+        assert!(!code.contains('+'));
+        assert!(!code.contains('/'));
+
+        let decoded = decode_invite_code(&code).unwrap();
+        assert_eq!(
+            decoded,
+            InvitePayload {
+                n: "アレックスのMod鯖".to_string(),
+                o: "megamiel".to_string(),
+                r: "mc-alexs".to_string(),
+                t: "github_pat_12345_ABC".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn invite_code_ignores_surrounding_and_wrapped_whitespace() {
+        let code = encode_invite_code("Test", "owner", "repo", "pat_xyz").unwrap();
+        let mid = code.len() / 2;
+        let wrapped = format!("  {}\n{}  ", &code[..mid], &code[mid..]);
+        let decoded = decode_invite_code(&wrapped).unwrap();
+        assert_eq!(decoded.o, "owner");
+        assert_eq!(decoded.r, "repo");
+        assert_eq!(decoded.t, "pat_xyz");
+    }
+
+    #[test]
+    fn invite_code_rejects_invalid_inputs() {
+        assert!(encode_invite_code("Name", "", "repo", "pat").is_err());
+        assert!(decode_invite_code("INVALID:abc").is_err());
+        assert!(decode_invite_code("MSC1:not-valid-json").is_err());
+    }
 }

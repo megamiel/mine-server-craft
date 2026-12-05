@@ -13,6 +13,7 @@ export interface ServerProfile {
 
 export interface AppConfig {
   playerName: string;
+  javaRamGb: number;
   activeProfileId: string;
   profiles: ServerProfile[];
 }

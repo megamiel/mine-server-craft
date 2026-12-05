@@ -26,6 +26,7 @@ pub fn should_exclude_base_entry(rel_path: &Path) -> bool {
     };
     let name = first.as_os_str().to_string_lossy().to_lowercase();
     if name == "world"
+        || name == "world_prev_local"
         || name == "logs"
         || name == "crash-reports"
         || name == "backups"
@@ -38,6 +39,66 @@ pub fn should_exclude_base_entry(rel_path: &Path) -> bool {
         return true;
     }
     false
+}
+
+/// Compute a fast fingerprint of server base files (mods, config, libraries, properties, etc.)
+/// to detect whether anything outside `world/` changed during a session.
+pub fn compute_base_fingerprint(server_dir: &Path) -> String {
+    let mut entries: Vec<(String, u64, u64)> = Vec::new();
+    for entry in WalkDir::new(server_dir).into_iter().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path == server_dir || !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(server_dir) else {
+            continue;
+        };
+        if should_exclude_base_entry(rel) {
+            continue;
+        }
+        if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+            let lower = fname.to_lowercase();
+            if lower == "session.lock"
+                || lower == "usercache.json"
+                || lower == "usernamecache.json"
+                || lower == "eula.txt"
+            {
+                continue;
+            }
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let len = meta.len();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        entries.push((rel_str, len, mtime));
+    }
+
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // FNV-1a 64-bit hash
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for (rel, len, mtime) in entries {
+        for b in rel.as_bytes() {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for b in len.to_le_bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for b in mtime.to_le_bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{:016x}", hash)
 }
 
 /// Pack a directory into a zip archive and split into parts if larger than `split_size_bytes`.

@@ -1,22 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  FolderOpen,
-  Play,
-  Plus,
-  RefreshCw,
-  Settings,
-  Square,
-  Trash2,
-  Upload,
-} from "lucide-react";
+import { Sidebar } from "./components/Sidebar";
+import { ServerMain } from "./components/ServerMain";
+import { ServerSettingsModal, type SettingsTab } from "./components/ServerSettingsModal";
+import { AddServerModal } from "./components/AddServerModal";
+import { InviteModal } from "./components/InviteModal";
+import { UserProfileModal } from "./components/UserProfileModal";
 import type {
   AppConfig,
   ProgressEvent,
@@ -25,17 +16,6 @@ import type {
   ServerProfile,
 } from "./types";
 import "./App.css";
-
-function formatLocalTime(iso: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const h = String(d.getHours()).padStart(2, "0");
-  const min = String(d.getMinutes()).padStart(2, "0");
-  return `${m}/${day} ${h}:${min}`;
-}
 
 function getActiveProfile(cfg: AppConfig | null): ServerProfile | null {
   if (!cfg || cfg.profiles.length === 0) return null;
@@ -53,47 +33,39 @@ function isProfileConfigured(cfg: AppConfig | null, p: ServerProfile | null): bo
   );
 }
 
+function isBrandNewConfig(cfg: AppConfig | null): boolean {
+  if (!cfg || cfg.profiles.length !== 1) return false;
+  const p = cfg.profiles[0];
+  return (
+    p.githubOwner.trim() === "" &&
+    p.githubRepo.trim() === "" &&
+    p.githubToken.trim() === ""
+  );
+}
+
 export default function App() {
-  const [view, setView] = useState<"main" | "settings">("main");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [remote, setRemote] = useState<RemoteStatusSnapshot | null>(null);
   const [phase, setPhase] = useState<string>("idle");
   const [activeAddress, setActiveAddress] = useState<string>("");
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
+  const [logs, setLogs] = useState<string[]>([]);
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [refreshing, setRefreshing] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [hamachiIp, setHamachiIp] = useState<string | null>(null);
 
-  // Console
-  const [logs, setLogs] = useState<string[]>([]);
-  const [showConsole, setShowConsole] = useState(false);
-  const [cmdInput, setCmdInput] = useState("");
-  const logEndRef = useRef<HTMLDivElement>(null);
-
-  // Close confirmation modal
+  // Modals
+  const [settingsModal, setSettingsModal] = useState<SettingsTab | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [closePrompt, setClosePrompt] = useState(false);
-
-  // Initial upload (admin)
-  const [initSourceDir, setInitSourceDir] = useState("");
-  const [uploadBase, setUploadBase] = useState(true);
-  const [uploadWorld, setUploadWorld] = useState(true);
 
   const activeProfile = getActiveProfile(config);
   const isConfigured = isProfileConfigured(config, activeProfile);
   const isBusy = phase === "starting" || phase === "stopping" || phase === "uploading";
   const isSelfHosting = phase === "running";
-
-  function updateActiveProfile(patch: Partial<ServerProfile>) {
-    if (!config || !activeProfile) return;
-    setConfig({
-      ...config,
-      profiles: config.profiles.map((p) =>
-        p.id === activeProfile.id ? { ...p, ...patch } : p
-      ),
-    });
-  }
 
   async function refreshStatus() {
     setRefreshing(true);
@@ -113,70 +85,6 @@ export default function App() {
     }
   }
 
-  async function handleSwitchProfile(profileId: string) {
-    if (!config || isBusy || isSelfHosting) return;
-    const nextCfg: AppConfig = { ...config, activeProfileId: profileId };
-    setError("");
-    setNotice("");
-    setRemote(null);
-    try {
-      const saved = await invoke<AppConfig>("save_config", { cfg: nextCfg });
-      setConfig(saved);
-      const nextProf = getActiveProfile(saved);
-      if (nextProf) setInitSourceDir(nextProf.serverDir);
-      if (isProfileConfigured(saved, nextProf)) {
-        await refreshStatus();
-      } else {
-        setView("settings");
-      }
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  async function handleAddProfile() {
-    if (!config || isBusy || isSelfHosting) return;
-    setError("");
-    setNotice("");
-    try {
-      const created = await invoke<ServerProfile>("new_profile_template", {
-        index: config.profiles.length + 1,
-      });
-      const nextCfg: AppConfig = {
-        ...config,
-        activeProfileId: created.id,
-        profiles: [...config.profiles, created],
-      };
-      const saved = await invoke<AppConfig>("save_config", { cfg: nextCfg });
-      setConfig(saved);
-      setInitSourceDir(created.serverDir);
-      setRemote(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  async function handleDeleteActiveProfile() {
-    if (!config || !activeProfile || config.profiles.length <= 1) return;
-    const remaining = config.profiles.filter((p) => p.id !== activeProfile.id);
-    const nextCfg: AppConfig = {
-      ...config,
-      activeProfileId: remaining[0].id,
-      profiles: remaining,
-    };
-    setError("");
-    setNotice("");
-    try {
-      const saved = await invoke<AppConfig>("save_config", { cfg: nextCfg });
-      setConfig(saved);
-      const nextProf = getActiveProfile(saved);
-      if (nextProf) setInitSourceDir(nextProf.serverDir);
-      setRemote(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
   useEffect(() => {
     let unlistenProgress: (() => void) | undefined;
     let unlistenLog: (() => void) | undefined;
@@ -186,8 +94,6 @@ export default function App() {
       try {
         const cfg = await invoke<AppConfig>("get_config");
         setConfig(cfg);
-        const prof = getActiveProfile(cfg);
-        if (prof) setInitSourceDir(prof.serverDir);
 
         const rt = await invoke<RuntimeSnapshot>("get_runtime_snapshot");
         setPhase(rt.phase);
@@ -197,9 +103,8 @@ export default function App() {
         const ip = await invoke<string | null>("detect_hamachi");
         setHamachiIp(ip);
 
-        if (!isProfileConfigured(cfg, prof)) {
-          setView("settings");
-        } else {
+        const prof = getActiveProfile(cfg);
+        if (isProfileConfigured(cfg, prof)) {
           await refreshStatus();
         }
       } catch (e) {
@@ -222,7 +127,7 @@ export default function App() {
         if (ev.payload === "running") {
           setClosePrompt(true);
         } else {
-          setNotice("同期処理が完了するまでウィンドウを閉じないでください。");
+          setNotice("同期処理が完了するまでお待ちください。");
         }
       });
     })();
@@ -235,10 +140,216 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (showConsole) {
-      logEndRef.current?.scrollIntoView({ behavior: "auto" });
+    let active = true;
+    const pollHamachi = async () => {
+      try {
+        const ip = await invoke<string | null>("detect_hamachi");
+        if (active) {
+          setHamachiIp((prev) => (prev === ip ? prev : ip));
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+
+    const timer = window.setInterval(pollHamachi, 5000);
+    window.addEventListener("focus", pollHamachi);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", pollHamachi);
+    };
+  }, []);
+
+  async function handleSelectProfile(profileId: string) {
+    if (!config || isBusy || isSelfHosting || profileId === config.activeProfileId) return;
+    setError("");
+    setNotice("");
+    setRemote(null);
+    try {
+      const saved = await invoke<AppConfig>("save_config", {
+        cfg: { ...config, activeProfileId: profileId },
+      });
+      setConfig(saved);
+      const nextProf = getActiveProfile(saved);
+      if (isProfileConfigured(saved, nextProf)) {
+        await refreshStatus();
+      }
+    } catch (e) {
+      setError(String(e));
     }
-  }, [logs, showConsole]);
+  }
+
+  async function handleSaveUserProfile(playerName: string, javaRamGb: number) {
+    if (!config) return;
+    setError("");
+    setNotice("");
+    const saved = await invoke<AppConfig>("save_config", {
+      cfg: { ...config, playerName, javaRamGb },
+    });
+    setConfig(saved);
+    const prof = getActiveProfile(saved);
+    if (isProfileConfigured(saved, prof)) {
+      await refreshStatus();
+    }
+  }
+
+  async function handleImportInvite(code: string, playerName: string) {
+    setError("");
+    setNotice("");
+    const saved = await invoke<AppConfig>("import_invite_code", {
+      code,
+      playerName: playerName || null,
+    });
+    setConfig(saved);
+    setRemote(null);
+    const nextProf = getActiveProfile(saved);
+    if (isProfileConfigured(saved, nextProf)) {
+      await refreshStatus();
+    }
+  }
+
+  async function handleCreateManual(data: {
+    playerName: string;
+    name: string;
+    githubOwner: string;
+    githubRepo: string;
+    githubToken: string;
+    initialUploadDir: string;
+  }) {
+    if (!config) return;
+    setError("");
+    setNotice("");
+
+    let nextCfg: AppConfig;
+    if (isBrandNewConfig(config)) {
+      const first = {
+        ...config.profiles[0],
+        name: data.name,
+        githubOwner: data.githubOwner,
+        githubRepo: data.githubRepo,
+        githubToken: data.githubToken,
+      };
+      nextCfg = {
+        ...config,
+        playerName: data.playerName,
+        activeProfileId: first.id,
+        profiles: [first],
+      };
+    } else {
+      const template = await invoke<ServerProfile>("new_profile_template", {
+        index: config.profiles.length + 1,
+      });
+      const created: ServerProfile = {
+        ...template,
+        name: data.name,
+        githubOwner: data.githubOwner,
+        githubRepo: data.githubRepo,
+        githubToken: data.githubToken,
+      };
+      nextCfg = {
+        ...config,
+        playerName: data.playerName || config.playerName,
+        activeProfileId: created.id,
+        profiles: [...config.profiles, created],
+      };
+    }
+
+    const saved = await invoke<AppConfig>("save_config", { cfg: nextCfg });
+    setConfig(saved);
+    setRemote(null);
+    setShowAddModal(false);
+
+    if (data.initialUploadDir.trim()) {
+      setPhase("uploading");
+      setProgress({ phase: "uploading", percent: 2, message: "アップロード準備中..." });
+      try {
+        const msg = await invoke<string>("upload_initial_server", {
+          sourceDir: data.initialUploadDir.trim(),
+          uploadBase: true,
+          uploadWorld: true,
+        });
+        setPhase("idle");
+        setProgress(null);
+        setNotice(msg);
+        await refreshStatus();
+      } catch (err) {
+        setError(String(err));
+        setPhase("idle");
+        setProgress(null);
+      }
+      return;
+    }
+
+    const nextProf = getActiveProfile(saved);
+    if (isProfileConfigured(saved, nextProf)) {
+      await refreshStatus();
+    }
+  }
+
+  async function handleSaveProfile(updated: ServerProfile) {
+    if (!config) return;
+    setError("");
+    setNotice("");
+    const nextCfg: AppConfig = {
+      ...config,
+      profiles: config.profiles.map((p) => (p.id === updated.id ? updated : p)),
+    };
+    const saved = await invoke<AppConfig>("save_config", { cfg: nextCfg });
+    setConfig(saved);
+    setNotice("設定を保存しました");
+    const prof = getActiveProfile(saved);
+    if (isProfileConfigured(saved, prof)) {
+      await refreshStatus();
+    }
+  }
+
+  async function handleDeleteActiveProfile() {
+    if (!config || !activeProfile) return;
+    setError("");
+    setNotice("");
+    const remaining = config.profiles.filter((p) => p.id !== activeProfile.id);
+    const nextCfg: AppConfig = {
+      ...config,
+      activeProfileId: remaining[0]?.id ?? "",
+      profiles: remaining,
+    };
+    try {
+      const saved = await invoke<AppConfig>("save_config", { cfg: nextCfg });
+      setConfig(saved);
+      setRemote(null);
+      const nextProf = getActiveProfile(saved);
+      if (isProfileConfigured(saved, nextProf)) {
+        await refreshStatus();
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function handleDirectInitialUpload(sourceDir: string) {
+    if (!config || !sourceDir.trim()) return;
+    setError("");
+    setNotice("");
+    setPhase("uploading");
+    setProgress({ phase: "uploading", percent: 2, message: "アップロード準備中..." });
+    try {
+      const msg = await invoke<string>("upload_initial_server", {
+        sourceDir: sourceDir.trim(),
+        uploadBase: true,
+        uploadWorld: true,
+      });
+      setPhase("idle");
+      setProgress(null);
+      setNotice(msg);
+      await refreshStatus();
+    } catch (err) {
+      setError(String(err));
+      setPhase("idle");
+      setProgress(null);
+    }
+  }
 
   async function handleStart() {
     setError("");
@@ -270,7 +381,7 @@ export default function App() {
       setPhase("idle");
       setActiveAddress("");
       setProgress(null);
-      setNotice("ワールドを保存して停止しました。");
+      setNotice("ワールドを保存しました");
       await refreshStatus();
       if (exitAfter) {
         await getCurrentWindow().close();
@@ -287,573 +398,153 @@ export default function App() {
     setNotice("");
     try {
       await invoke("force_unlock");
-      setNotice("ロックを解除しました。");
+      setNotice("ロックを解除しました");
       await refreshStatus();
     } catch (e) {
       setError(String(e));
     }
   }
 
-  async function handleCopy(text: string) {
+  async function handleSendCommand(command: string) {
     try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setError("クリップボードへのコピーに失敗しました");
+      await invoke("send_server_command", { command });
+    } catch (e) {
+      setError(String(e));
     }
   }
 
-  async function handleSendCommand(e: React.FormEvent) {
-    e.preventDefault();
-    if (!cmdInput.trim()) return;
-    try {
-      await invoke("send_server_command", { command: cmdInput.trim() });
-      setCmdInput("");
-    } catch (err) {
-      setError(String(err));
-    }
-  }
-
-  async function handleSaveConfig(e: React.FormEvent) {
-    e.preventDefault();
-    if (!config) return;
-    setError("");
-    setNotice("");
-    try {
-      const saved = await invoke<AppConfig>("save_config", { cfg: config });
-      setConfig(saved);
-      setNotice("設定を保存しました。");
-      setView("main");
-      await refreshStatus();
-    } catch (err) {
-      setError(String(err));
-    }
-  }
-
-  async function handleTestConnection() {
+  async function handleOpenInvite() {
     if (!activeProfile) return;
     setError("");
     setNotice("");
     try {
-      const msg = await invoke<string>("test_github_connection", {
+      const code = await invoke<string>("export_invite_code", {
+        name: activeProfile.name,
         owner: activeProfile.githubOwner,
         repo: activeProfile.githubRepo,
         token: activeProfile.githubToken,
       });
-      setNotice(msg);
-    } catch (err) {
-      setError(String(err));
+      setInviteCode(code);
+    } catch (e) {
+      setError(String(e));
     }
   }
 
-  async function handlePickFolder(target: "serverDir" | "initSource") {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: "フォルダを選択",
-    });
-    if (typeof selected === "string") {
-      if (target === "serverDir") {
-        updateActiveProfile({ serverDir: selected });
-      } else if (target === "initSource") {
-        setInitSourceDir(selected);
-      }
-    }
+  if (!config) {
+    return <div className="app-shell" />;
   }
 
-  async function handleInitialUpload() {
-    if (!config || !initSourceDir.trim()) return;
-    setError("");
-    setNotice("");
-    try {
-      const saved = await invoke<AppConfig>("save_config", { cfg: config });
-      setConfig(saved);
-      setPhase("uploading");
-      setProgress({ phase: "uploading", percent: 2, message: "アップロード準備中..." });
-      const msg = await invoke<string>("upload_initial_server", {
-        sourceDir: initSourceDir.trim(),
-        uploadBase,
-        uploadWorld,
-      });
-      setPhase("idle");
-      setProgress(null);
-      setNotice(msg);
-      await refreshStatus();
-    } catch (err) {
-      setError(String(err));
-      setPhase("idle");
-      setProgress(null);
-    }
+  if (isBrandNewConfig(config)) {
+    return (
+      <AddServerModal
+        currentPlayerName={config.playerName}
+        isOnboarding
+        onImportInvite={handleImportInvite}
+        onCreateManual={handleCreateManual}
+      />
+    );
   }
 
-  const remoteOnline = remote?.status.status === "online";
+  const activeState = isBusy
+    ? "busy"
+    : isSelfHosting
+      ? "hosting"
+      : remote?.status.status === "online"
+        ? "remote-online"
+        : "idle";
 
   return (
     <div className="app-shell">
-      <header className="header">
-        <div className="header-left">
-          <span className="brand">MineServerCraft</span>
-          {config && config.profiles.length > 0 && view === "main" && (
-            <select
-              className="profile-select"
-              value={config.activeProfileId}
-              onChange={(e) => handleSwitchProfile(e.target.value)}
-              disabled={isBusy || isSelfHosting}
-              title="サーバーを切り替え"
-            >
-              {config.profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name || p.githubRepo || "未設定のサーバー"}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-        <div className="header-actions">
-          {view === "main" && isConfigured && (
-            <button
-              className="icon-btn"
-              onClick={refreshStatus}
-              disabled={refreshing || isBusy}
-              title="状態を更新"
-            >
-              <RefreshCw size={15} className={refreshing ? "spin" : ""} />
-            </button>
-          )}
-          <button
-            className={`icon-btn ${view === "settings" ? "active" : ""}`}
-            onClick={() => {
-              setError("");
-              setNotice("");
-              setView(view === "main" ? "settings" : "main");
-            }}
-            disabled={isBusy || isSelfHosting}
-            title="設定"
-          >
-            <Settings size={15} />
-          </button>
-        </div>
-      </header>
+      <Sidebar
+        profiles={config.profiles}
+        activeProfileId={config.activeProfileId}
+        playerName={config.playerName}
+        hamachiIp={hamachiIp}
+        activeState={activeState}
+        disabled={isBusy || isSelfHosting}
+        onSelectProfile={handleSelectProfile}
+        onOpenAddModal={() => setShowAddModal(true)}
+        onOpenProfileModal={() => setShowProfileModal(true)}
+      />
 
-      <main className="main">
-        {view === "main" && (
-          <>
-            <div className="center-stage">
-              <div className="status-row">
-                <span
-                  className={`dot ${
-                    isBusy ? "busy" : isSelfHosting || remoteOnline ? "online" : ""
-                  }`}
-                />
-                <h1 className="status-title">
-                  {isBusy
-                    ? phase === "starting"
-                      ? "起動準備中"
-                      : phase === "stopping"
-                        ? "停止中"
-                        : "ワールドを保存中"
-                    : isSelfHosting
-                      ? "あなたがホスト中"
-                      : remoteOnline
-                        ? `${remote?.status.host} さんが稼働中`
-                        : "オフライン"}
-                </h1>
-              </div>
+      {activeProfile && (
+        <ServerMain
+          profile={activeProfile}
+          playerName={config.playerName}
+          remote={remote}
+          phase={phase}
+          activeAddress={activeAddress}
+          hamachiIp={hamachiIp}
+          progress={progress}
+          logs={logs}
+          error={error}
+          notice={notice}
+          refreshing={refreshing}
+          isConfigured={isConfigured}
+          onRefresh={refreshStatus}
+          onStart={handleStart}
+          onStopAndSave={() => handleStopAndSave(false)}
+          onForceUnlock={handleForceUnlock}
+          onSendCommand={handleSendCommand}
+          onOpenInvite={handleOpenInvite}
+          onOpenSettings={(t = "general") => setSettingsModal(t)}
+          onDirectInitialUpload={handleDirectInitialUpload}
+        />
+      )}
 
-              {!isBusy && !isSelfHosting && !remoteOnline && remote?.status.lastSavedBy && (
-                <p className="status-sub">
-                  最終保存: {remote.status.lastSavedBy} ·{" "}
-                  {formatLocalTime(remote.status.lastSavedAt)}
-                </p>
-              )}
+      {settingsModal && activeProfile && (
+        <ServerSettingsModal
+          profile={activeProfile}
+          initialTab={settingsModal}
+          isBusy={isBusy}
+          onClose={() => setSettingsModal(null)}
+          onSave={handleSaveProfile}
+          onDelete={handleDeleteActiveProfile}
+        />
+      )}
 
-              {!isBusy && !isSelfHosting && !remoteOnline && !hamachiIp && (
-                <p className="status-sub">
-                  Hamachi が未検出です（起動してからサーバーを立ててください）
-                </p>
-              )}
+      {showAddModal && (
+        <AddServerModal
+          currentPlayerName={config.playerName}
+          onClose={() => setShowAddModal(false)}
+          onImportInvite={handleImportInvite}
+          onCreateManual={handleCreateManual}
+        />
+      )}
 
-              {!isBusy && (isSelfHosting || remoteOnline) && (
-                <div className="address-box">
-                  <span className="address-value">
-                    {isSelfHosting ? activeAddress : remote?.status.address}
-                  </span>
-                  <button
-                    className="btn btn-sm"
-                    onClick={() =>
-                      handleCopy(isSelfHosting ? activeAddress : remote?.status.address || "")
-                    }
-                  >
-                    {copied ? <Check size={13} /> : <Copy size={13} />}
-                    {copied ? "コピー済" : "コピー"}
-                  </button>
-                </div>
-              )}
+      {showProfileModal && (
+        <UserProfileModal
+          playerName={config.playerName}
+          javaRamGb={config.javaRamGb}
+          onClose={() => setShowProfileModal(false)}
+          onSave={handleSaveUserProfile}
+        />
+      )}
 
-              {isBusy && progress && (
-                <div className="progress-wrap">
-                  <div className="progress-track">
-                    <div
-                      className="progress-fill"
-                      style={{ width: `${Math.round(progress.percent)}%` }}
-                    />
-                  </div>
-                  <div className="progress-label">
-                    <span>{progress.message}</span>
-                    <span>{Math.round(progress.percent)}%</span>
-                  </div>
-                </div>
-              )}
-
-              {!isBusy && !isSelfHosting && !remoteOnline && (
-                <>
-                  <button
-                    className="btn btn-primary"
-                    onClick={handleStart}
-                    disabled={!isConfigured || !hamachiIp}
-                  >
-                    <Play size={15} />
-                    サーバーを起動
-                  </button>
-                  {remote && !remote.hasWorldRelease && (
-                    <p className="status-sub">
-                      まだクラウドにワールドがありません。右上の設定から初回アップロードを行ってください。
-                    </p>
-                  )}
-                </>
-              )}
-
-              {!isBusy && isSelfHosting && (
-                <button
-                  className="btn btn-danger"
-                  onClick={() => handleStopAndSave(false)}
-                >
-                  <Square size={14} />
-                  停止して保存
-                </button>
-              )}
-
-              {!isBusy &&
-                !isSelfHosting &&
-                remoteOnline &&
-                (remote?.isStale || remote?.status.host === config?.playerName) && (
-                  <button className="btn-ghost-link" onClick={handleForceUnlock}>
-                    {remote?.status.host === config?.playerName
-                      ? "前回の起動ロックが残っています（オフラインに戻す）"
-                      : `応答が ${remote?.minutesSinceUpdate} 分以上ありません（ロックを強制解除）`}
-                  </button>
-                )}
-
-              {error && <div className="notice error">{error}</div>}
-              {notice && <div className="notice ok">{notice}</div>}
-            </div>
-
-            {(isSelfHosting || logs.length > 0) && (
-              <div className="console-section">
-                <button
-                  className="console-toggle"
-                  onClick={() => setShowConsole((v) => !v)}
-                >
-                  {showConsole ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  コンソールログ ({logs.length})
-                </button>
-                {showConsole && (
-                  <div className="console-box">
-                    <div className="console-logs">
-                      {logs.join("\n")}
-                      <div ref={logEndRef} />
-                    </div>
-                    {isSelfHosting && (
-                      <form className="console-input-row" onSubmit={handleSendCommand}>
-                        <input
-                          className="console-input"
-                          placeholder="コマンドを入力 (例: say hello)"
-                          value={cmdInput}
-                          onChange={(e) => setCmdInput(e.target.value)}
-                        />
-                      </form>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </>
-        )}
-
-        {view === "settings" && config && activeProfile && (
-          <div className="settings-wrap">
-            {error && <div className="notice error">{error}</div>}
-            {notice && <div className="notice ok">{notice}</div>}
-
-            {isBusy && progress && (
-              <div className="progress-wrap" style={{ maxWidth: "100%" }}>
-                <div className="progress-track">
-                  <div
-                    className="progress-fill"
-                    style={{ width: `${Math.round(progress.percent)}%` }}
-                  />
-                </div>
-                <div className="progress-label">
-                  <span>{progress.message}</span>
-                  <span>{Math.round(progress.percent)}%</span>
-                </div>
-              </div>
-            )}
-
-            {/* Common player name */}
-            <div className="field">
-              <label>あなたの表示名（全サーバー共通・ホスト時に友達へ表示されます）</label>
-              <input
-                className="input"
-                value={config.playerName}
-                onChange={(e) => setConfig({ ...config, playerName: e.target.value })}
-                placeholder="例: megamiel"
-                required
-              />
-            </div>
-
-            {/* Server profile selector & add/delete */}
-            <div className="profile-bar">
-              <div className="profile-tabs">
-                {config.profiles.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`profile-tab ${p.id === activeProfile.id ? "active" : ""}`}
-                    onClick={() => {
-                      setConfig({ ...config, activeProfileId: p.id });
-                      setInitSourceDir(p.serverDir);
-                      setError("");
-                      setNotice("");
-                    }}
-                  >
-                    {p.name || p.githubRepo || "未設定"}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={handleAddProfile}
-                  disabled={isBusy}
-                >
-                  <Plus size={13} />
-                  サーバー追加
-                </button>
-              </div>
-              {config.profiles.length > 1 && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={handleDeleteActiveProfile}
-                  disabled={isBusy}
-                  title="このサーバー設定を削除"
-                >
-                  <Trash2 size={14} />
-                </button>
-              )}
-            </div>
-
-            <form className="form-grid" onSubmit={handleSaveConfig}>
-              <div className="field">
-                <label>サーバー名（切り替えメニューに表示する名前）</label>
-                <input
-                  className="input"
-                  value={activeProfile.name}
-                  onChange={(e) => updateActiveProfile({ name: e.target.value })}
-                  placeholder="例: Alex's Mod"
-                  required
-                />
-              </div>
-
-              <div className="form-row-2">
-                <div className="field">
-                  <label>GitHub オーナー名</label>
-                  <input
-                    className="input"
-                    value={activeProfile.githubOwner}
-                    onChange={(e) => updateActiveProfile({ githubOwner: e.target.value })}
-                    placeholder="megamiel"
-                    required
-                  />
-                </div>
-                <div className="field">
-                  <label>リポジトリ名</label>
-                  <input
-                    className="input"
-                    value={activeProfile.githubRepo}
-                    onChange={(e) => updateActiveProfile({ githubRepo: e.target.value })}
-                    placeholder="mc-alexs"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="field">
-                <label>GitHub Fine-grained PAT（Contents: Read and write）</label>
-                <input
-                  className="input"
-                  type="password"
-                  value={activeProfile.githubToken}
-                  onChange={(e) => updateActiveProfile({ githubToken: e.target.value })}
-                  placeholder="github_pat_..."
-                  required
-                />
-              </div>
-
-              <div className="field">
-                <label>サーバーデータ保存先フォルダ</label>
-                <div className="input-row">
-                  <input
-                    className="input"
-                    value={activeProfile.serverDir}
-                    onChange={(e) => updateActiveProfile({ serverDir: e.target.value })}
-                    required
-                  />
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => handlePickFolder("serverDir")}
-                  >
-                    <FolderOpen size={14} />
-                    参照
-                  </button>
-                </div>
-              </div>
-
-              <div className="form-row-3">
-                <div className="field">
-                  <label>割当メモリ (GB)</label>
-                  <input
-                    className="input"
-                    type="number"
-                    min={2}
-                    max={32}
-                    value={activeProfile.javaRamGb}
-                    onChange={(e) =>
-                      updateActiveProfile({ javaRamGb: Number(e.target.value) || 4 })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label>バックアップ世代数</label>
-                  <input
-                    className="input"
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={activeProfile.maxBackups}
-                    onChange={(e) =>
-                      updateActiveProfile({ maxBackups: Number(e.target.value) || 5 })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label>分割サイズ (MB)</label>
-                  <input
-                    className="input"
-                    type="number"
-                    min={100}
-                    max={1900}
-                    value={activeProfile.splitSizeMb}
-                    onChange={(e) =>
-                      updateActiveProfile({ splitSizeMb: Number(e.target.value) || 1500 })
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="actions-row" style={{ marginTop: 4 }}>
-                <button type="submit" className="btn btn-primary" disabled={isBusy}>
-                  保存して戻る
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleTestConnection}
-                  disabled={isBusy}
-                >
-                  接続テスト
-                </button>
-              </div>
-            </form>
-
-            <div className="divider" />
-
-            <div className="form-grid">
-              <div className="section-heading">初回アップロード（管理者向け）</div>
-              <div className="field">
-                <label>既存のサーバーフォルダ（例: D:\minecraft-servers\alexs）</label>
-                <div className="input-row">
-                  <input
-                    className="input"
-                    value={initSourceDir}
-                    onChange={(e) => setInitSourceDir(e.target.value)}
-                    placeholder="D:\minecraft-servers\alexs"
-                  />
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => handlePickFolder("initSource")}
-                  >
-                    <FolderOpen size={14} />
-                    参照
-                  </button>
-                </div>
-              </div>
-
-              <div className="checkbox-row">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={uploadBase}
-                    onChange={(e) => setUploadBase(e.target.checked)}
-                  />
-                  サーバー本体・Mod (libraries, mods, config)
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={uploadWorld}
-                    onChange={(e) => setUploadWorld(e.target.checked)}
-                  />
-                  ワールドデータ (world)
-                </label>
-              </div>
-
-              <div className="actions-row">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleInitialUpload}
-                  disabled={isBusy || (!uploadBase && !uploadWorld) || !initSourceDir.trim()}
-                >
-                  <Upload size={14} />
-                  GitHub Releases へアップロード
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </main>
+      {inviteCode && activeProfile && (
+        <InviteModal
+          serverName={activeProfile.name || activeProfile.githubRepo}
+          code={inviteCode}
+          onClose={() => setInviteCode(null)}
+        />
+      )}
 
       {closePrompt && (
         <div className="modal-backdrop">
           <div className="modal">
             <div className="modal-title">サーバーが稼働中です</div>
             <div className="modal-body">
-              ワールドデータを保存して安全に停止してからアプリを終了しますか？
+              ワールドを保存して停止してから終了しますか？
             </div>
             <div className="modal-actions">
               <button className="btn" onClick={() => setClosePrompt(false)}>
                 キャンセル
               </button>
               <button
-                className="btn btn-danger"
-                style={{ minWidth: "auto", height: 36 }}
+                className="btn btn-danger btn-modal-save"
                 onClick={() => handleStopAndSave(true)}
               >
-                停止して保存・終了
+                停止して終了
               </button>
             </div>
           </div>
