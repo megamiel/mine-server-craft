@@ -1,6 +1,6 @@
 [package]
 name = "mine-server-craft"
-version = "0.3.1"
+version = "0.3.2"
 description = "Peer-relay Minecraft server launcher backed by GitHub Releases"
 authors = ["you"]
 edition = "2024"

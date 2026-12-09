@@ -23,6 +23,7 @@ interface ServerMainProps {
   hamachiIp: string | null;
   progress: ProgressEvent | null;
   logs: string[];
+  logSeq: number;
   error: string;
   notice: string;
   refreshing: boolean;
@@ -57,6 +58,7 @@ export function ServerMain({
   hamachiIp,
   progress,
   logs,
+  logSeq,
   error,
   notice,
   refreshing,
@@ -71,6 +73,7 @@ export function ServerMain({
   onDirectInitialUpload,
 }: ServerMainProps) {
   const [tab, setTab] = useState<"status" | "console">("status");
+  const [seenLogSeq, setSeenLogSeq] = useState<number>(logSeq);
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [cmdInput, setCmdInput] = useState("");
   const logEndRef = useRef<HTMLDivElement>(null);
@@ -78,6 +81,14 @@ export function ServerMain({
   const isBusy = phase === "starting" || phase === "stopping" || phase === "uploading";
   const isSelfHosting = phase === "running";
   const remoteOnline = remote?.status.status === "online";
+
+  useEffect(() => {
+    if (tab === "console" || logSeq < seenLogSeq) {
+      setSeenLogSeq(logSeq);
+    }
+  }, [tab, logSeq, seenLogSeq]);
+
+  const unreadLogs = tab === "console" ? 0 : Math.max(0, logSeq - seenLogSeq);
 
   useEffect(() => {
     if (tab === "console") {
@@ -179,7 +190,11 @@ export function ServerMain({
         >
           <Terminal size={13} />
           <span>コンソール</span>
-          {logs.length > 0 && <span className="tab-badge">{logs.length}</span>}
+          {unreadLogs > 0 && (
+            <span className="tab-badge">
+              {unreadLogs > 999 ? "999+" : unreadLogs}
+            </span>
+          )}
         </button>
       </div>
 

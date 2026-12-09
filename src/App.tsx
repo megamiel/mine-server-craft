@@ -52,6 +52,7 @@ export default function App() {
   const [activeAddress, setActiveAddress] = useState<string>("");
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const [logSeq, setLogSeq] = useState<number>(0);
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [refreshing, setRefreshing] = useState(false);
@@ -104,6 +105,7 @@ export default function App() {
         setPhase(rt.phase);
         setActiveAddress(rt.activeAddress);
         setLogs(rt.logs);
+        setLogSeq(rt.logs.length);
 
         const ip = await invoke<string | null>("detect_hamachi");
         setHamachiIp(ip);
@@ -126,6 +128,7 @@ export default function App() {
           const next = [...prev, ev.payload];
           return next.length > 500 ? next.slice(next.length - 500) : next;
         });
+        setLogSeq((prev) => prev + 1);
       });
 
       unlistenClose = await listen<string>("close-requested", (ev) => {
@@ -413,6 +416,7 @@ export default function App() {
     setError("");
     setNotice("");
     setLogs([]);
+    setLogSeq(0);
     setPhase("starting");
     setProgress({ phase: "starting", percent: 2, message: "起動準備中..." });
     try {
@@ -538,6 +542,7 @@ export default function App() {
           hamachiIp={hamachiIp}
           progress={progress}
           logs={logs}
+          logSeq={logSeq}
           error={error}
           notice={notice}
           refreshing={refreshing}
