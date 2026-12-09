@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { Sidebar } from "./components/Sidebar";
 import { ServerMain } from "./components/ServerMain";
 import { ServerSettingsModal, type SettingsTab } from "./components/ServerSettingsModal";
@@ -54,6 +56,8 @@ export default function App() {
   const [notice, setNotice] = useState<string>("");
   const [refreshing, setRefreshing] = useState(false);
   const [hamachiIp, setHamachiIp] = useState<string | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [updatingPercent, setUpdatingPercent] = useState<number | null>(null);
 
   // Modals
   const [settingsModal, setSettingsModal] = useState<SettingsTab | null>(null);
@@ -161,6 +165,50 @@ export default function App() {
       window.removeEventListener("focus", pollHamachi);
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const update = await check();
+        if (active && update) {
+          setAvailableUpdate(update);
+        }
+      } catch {
+        // ignore when offline or no release is published yet
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleInstallUpdate() {
+    if (!availableUpdate || updatingPercent !== null || isBusy || isSelfHosting) return;
+    setError("");
+    setUpdatingPercent(0);
+    let downloaded = 0;
+    let total = 0;
+    try {
+      await availableUpdate.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? 0;
+          setUpdatingPercent(0);
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (total > 0) {
+            setUpdatingPercent(Math.min(100, Math.round((downloaded / total) * 100)));
+          }
+        } else if (event.event === "Finished") {
+          setUpdatingPercent(100);
+        }
+      });
+      await relaunch();
+    } catch (e) {
+      setUpdatingPercent(null);
+      setError(`アップデートに失敗しました: ${String(e)}`);
+    }
+  }
 
   async function handleSelectProfile(profileId: string) {
     if (!config || isBusy || isSelfHosting || profileId === config.activeProfileId) return;
@@ -288,7 +336,11 @@ export default function App() {
     }
   }
 
-  async function handleSaveProfile(updated: ServerProfile) {
+  async function handleSaveProfile(
+    updated: ServerProfile,
+    discordWebhookUrl: string,
+    discordChanged: boolean
+  ) {
     if (!config) return;
     setError("");
     setNotice("");
@@ -298,6 +350,9 @@ export default function App() {
     };
     const saved = await invoke<AppConfig>("save_config", { cfg: nextCfg });
     setConfig(saved);
+    if (discordChanged) {
+      await invoke("save_discord_webhook", { webhookUrl: discordWebhookUrl });
+    }
     setNotice("設定を保存しました");
     const prof = getActiveProfile(saved);
     if (isProfileConfigured(saved, prof)) {
@@ -461,10 +516,13 @@ export default function App() {
         playerName={config.playerName}
         hamachiIp={hamachiIp}
         activeState={activeState}
-        disabled={isBusy || isSelfHosting}
+        disabled={isBusy || isSelfHosting || updatingPercent !== null}
+        updateVersion={availableUpdate?.version ?? null}
+        updatingPercent={updatingPercent}
         onSelectProfile={handleSelectProfile}
         onOpenAddModal={() => setShowAddModal(true)}
         onOpenProfileModal={() => setShowProfileModal(true)}
+        onInstallUpdate={handleInstallUpdate}
       />
 
       {activeProfile && (
@@ -495,6 +553,7 @@ export default function App() {
       {settingsModal && activeProfile && (
         <ServerSettingsModal
           profile={activeProfile}
+          discordWebhookUrl={remote?.status.discordWebhookUrl ?? ""}
           initialTab={settingsModal}
           isBusy={isBusy}
           onClose={() => setSettingsModal(null)}

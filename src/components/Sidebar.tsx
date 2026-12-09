@@ -1,4 +1,4 @@
-import { Plus, Server, Settings, User } from "lucide-react";
+import { ArrowDownToLine, Plus, Server, Settings, User } from "lucide-react";
 import type { ServerProfile } from "../types";
 
 interface SidebarProps {
@@ -8,9 +8,12 @@ interface SidebarProps {
   hamachiIp: string | null;
   activeState: "idle" | "busy" | "hosting" | "remote-online";
   disabled: boolean;
+  updateVersion: string | null;
+  updatingPercent: number | null;
   onSelectProfile: (id: string) => void;
   onOpenAddModal: () => void;
   onOpenProfileModal: () => void;
+  onInstallUpdate: () => void;
 }
 
 export function Sidebar({
@@ -20,9 +23,12 @@ export function Sidebar({
   hamachiIp,
   activeState,
   disabled,
+  updateVersion,
+  updatingPercent,
   onSelectProfile,
   onOpenAddModal,
   onOpenProfileModal,
+  onInstallUpdate,
 }: SidebarProps) {
   return (
     <aside className="sidebar">
@@ -75,6 +81,23 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-footer">
+        {updateVersion && (
+          <button
+            type="button"
+            className="update-row"
+            onClick={onInstallUpdate}
+            disabled={disabled}
+            title={`v${updateVersion} へ更新`}
+          >
+            <ArrowDownToLine size={13} className="update-icon" />
+            <span className="player-name">
+              {updatingPercent !== null
+                ? `更新中 ${updatingPercent}%`
+                : `v${updateVersion} に更新`}
+            </span>
+          </button>
+        )}
+
         <div className="env-row" title={hamachiIp ? `Hamachi: ${hamachiIp}` : "Hamachi 未検出"}>
           <span className={`dot dot-xs ${hamachiIp ? "online" : ""}`} />
           <span className="env-text mono">

@@ -27,6 +27,7 @@ export interface ServerStatus {
   lastSavedAt: string;
   latestWorldTag: string;
   latestBaseTag: string;
+  discordWebhookUrl: string;
 }
 
 export interface RemoteStatusSnapshot {

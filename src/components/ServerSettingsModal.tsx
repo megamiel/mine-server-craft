@@ -4,19 +4,25 @@ import { FolderOpen, Trash2, X } from "lucide-react";
 import { formatGitHubRepoUrl, parseGitHubRepoInput } from "../utils/githubUrl";
 import type { ServerProfile } from "../types";
 
-export type SettingsTab = "general" | "github";
+export type SettingsTab = "general" | "github" | "discord";
 
 interface ServerSettingsModalProps {
   profile: ServerProfile;
+  discordWebhookUrl: string;
   initialTab: SettingsTab;
   isBusy: boolean;
   onClose: () => void;
-  onSave: (updated: ServerProfile) => Promise<void>;
+  onSave: (
+    updated: ServerProfile,
+    discordWebhookUrl: string,
+    discordChanged: boolean
+  ) => Promise<void>;
   onDelete: () => Promise<void>;
 }
 
 export function ServerSettingsModal({
   profile,
+  discordWebhookUrl,
   initialTab,
   isBusy,
   onClose,
@@ -28,7 +34,10 @@ export function ServerSettingsModal({
   const [repoUrl, setRepoUrl] = useState(() =>
     formatGitHubRepoUrl(profile.githubOwner, profile.githubRepo)
   );
+  const [webhookUrl, setWebhookUrl] = useState(discordWebhookUrl);
   const [testing, setTesting] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "error"; text: string } | null>(
     null
@@ -70,6 +79,22 @@ export function ServerSettingsModal({
     }
   }
 
+  async function handleTestWebhook() {
+    setTestingWebhook(true);
+    setFeedback(null);
+    try {
+      const msg = await invoke<string>("test_discord_webhook", {
+        webhookUrl: webhookUrl.trim(),
+        serverName: draft.name || draft.githubRepo,
+      });
+      setFeedback({ type: "ok", text: msg });
+    } catch (e) {
+      setFeedback({ type: "error", text: String(e) });
+    } finally {
+      setTestingWebhook(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
@@ -78,15 +103,24 @@ export function ServerSettingsModal({
       setFeedback({ type: "error", text: "有効な GitHub リポジトリ URL を入力してください" });
       return;
     }
+    setSaving(true);
     try {
-      await onSave({
-        ...draft,
-        githubOwner: parsedRepo.owner,
-        githubRepo: parsedRepo.repo,
-      });
+      const trimmedWebhook = webhookUrl.trim();
+      const discordChanged = trimmedWebhook !== discordWebhookUrl.trim();
+      await onSave(
+        {
+          ...draft,
+          githubOwner: parsedRepo.owner,
+          githubRepo: parsedRepo.repo,
+        },
+        trimmedWebhook,
+        discordChanged
+      );
       onClose();
     } catch (err) {
       setFeedback({ type: "error", text: String(err) });
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -125,6 +159,16 @@ export function ServerSettingsModal({
             }}
           >
             GitHub
+          </button>
+          <button
+            type="button"
+            className={`modal-tab ${tab === "discord" ? "active" : ""}`}
+            onClick={() => {
+              setTab("discord");
+              setFeedback(null);
+            }}
+          >
+            通知
           </button>
         </div>
 
@@ -244,6 +288,32 @@ export function ServerSettingsModal({
                 </div>
               </div>
             )}
+
+            {tab === "discord" && (
+              <div className="form-grid">
+                <div className="field">
+                  <label>Discord Webhook URL</label>
+                  <input
+                    className="input input-mono"
+                    type="password"
+                    value={webhookUrl}
+                    onChange={(e) => setWebhookUrl(e.target.value)}
+                    placeholder="https://discord.com/api/webhooks/..."
+                  />
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleTestWebhook}
+                    disabled={testingWebhook || !webhookUrl.trim()}
+                  >
+                    {testingWebhook ? "送信中..." : "テスト送信"}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="modal-actions">
@@ -253,9 +323,9 @@ export function ServerSettingsModal({
             <button
               type="submit"
               className="btn btn-primary btn-modal-save"
-              disabled={isBusy}
+              disabled={isBusy || saving}
             >
-              保存
+              {saving ? "保存中..." : "保存"}
             </button>
           </div>
         </form>

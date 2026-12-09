@@ -30,6 +30,8 @@ pub struct ServerStatus {
     pub latest_world_tag: String,
     #[serde(default)]
     pub latest_base_tag: String,
+    #[serde(default)]
+    pub discord_webhook_url: String,
 }
 
 impl Default for ServerStatus {
@@ -43,6 +45,7 @@ impl Default for ServerStatus {
             last_saved_at: String::new(),
             latest_world_tag: String::new(),
             latest_base_tag: String::new(),
+            discord_webhook_url: String::new(),
         }
     }
 }

@@ -1,5 +1,6 @@
 mod archive;
 mod config;
+mod discord;
 mod github;
 mod java;
 mod network;
@@ -245,6 +246,54 @@ async fn test_github_connection(
 }
 
 #[tauri::command]
+async fn test_discord_webhook(
+    webhook_url: String,
+    server_name: String,
+) -> Result<String, String> {
+    discord::send_test(&webhook_url, &server_name)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok("テスト通知を送信しました".to_string())
+}
+
+#[tauri::command]
+async fn save_discord_webhook(app: AppHandle, webhook_url: String) -> Result<(), String> {
+    let validated = discord::validate_webhook_url(&webhook_url).map_err(|e| e.to_string())?;
+    let cfg_dir = app_data_dir(&app)?;
+    let storage_dir = storage_data_dir(&app)?;
+    let cfg = config::load_config(&cfg_dir, &storage_dir).map_err(|e| e.to_string())?;
+    let profile = cfg
+        .active_profile()
+        .ok_or_else(|| "サーバープロファイルが見つかりません".to_string())?;
+    if !profile.is_configured() {
+        return Err("先に GitHub 設定を完了してください".to_string());
+    }
+
+    let gh = GitHubClient::new(
+        &profile.github_owner,
+        &profile.github_repo,
+        &profile.github_token,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let (mut status, sha) = gh.get_status().await.map_err(|e| e.to_string())?;
+    if status.discord_webhook_url == validated {
+        return Ok(());
+    }
+    status.discord_webhook_url = validated;
+
+    gh.update_status(
+        &status,
+        sha.as_deref(),
+        "chore: update discord webhook",
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+#[tauri::command]
 async fn fetch_remote_status(app: AppHandle) -> Result<RemoteStatusSnapshot, String> {
     let cfg_dir = app_data_dir(&app)?;
     let storage_dir = storage_data_dir(&app)?;
@@ -317,6 +366,15 @@ async fn force_unlock(app: AppHandle) -> Result<(), String> {
     )
     .await
     .map_err(|e| e.to_string())?;
+
+    if !status.discord_webhook_url.trim().is_empty() {
+        let _ = discord::notify_unlocked(
+            &status.discord_webhook_url,
+            &profile.name,
+            &cfg.player_name,
+        )
+        .await;
+    }
 
     Ok(())
 }
@@ -529,8 +587,26 @@ async fn start_server_inner(app: &AppHandle, state: &State<'_, AppState>) -> Res
 
     let logs_arc = state.logs.clone();
     let app_log = app.clone();
+    let webhook_for_start = new_status.discord_webhook_url.clone();
+    let server_name_for_start = profile.name.clone();
+    let host_for_start = cfg.player_name.clone();
+    let address_for_start = address.clone();
     tokio::spawn(async move {
+        let mut notified_ready = false;
         while let Some(line) = log_rx.recv().await {
+            if !notified_ready
+                && !webhook_for_start.trim().is_empty()
+                && discord::is_server_ready_log(&line)
+            {
+                notified_ready = true;
+                let url = webhook_for_start.clone();
+                let sname = server_name_for_start.clone();
+                let host = host_for_start.clone();
+                let addr = address_for_start.clone();
+                tokio::spawn(async move {
+                    let _ = discord::notify_started(&url, &sname, &host, &addr).await;
+                });
+            }
             {
                 let mut buf = logs_arc.lock().await;
                 if buf.len() >= MAX_LOG_LINES {
@@ -772,6 +848,10 @@ async fn stop_and_save_inner(app: &AppHandle, state: &State<'_, AppState>) -> Re
     )
     .await?;
 
+    if !remote_status.discord_webhook_url.trim().is_empty() {
+        let _ = discord::notify_stopped(&remote_status.discord_webhook_url, &profile.name).await;
+    }
+
     emit_progress(app, "idle", 100.0, "保存と停止が完了しました");
     Ok(())
 }
@@ -944,6 +1024,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState::default())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -969,6 +1051,8 @@ pub fn run() {
             open_server_folder,
             get_runtime_snapshot,
             test_github_connection,
+            test_discord_webhook,
+            save_discord_webhook,
             fetch_remote_status,
             force_unlock,
             start_server,
