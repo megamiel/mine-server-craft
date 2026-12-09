@@ -58,6 +58,7 @@ export default function App() {
   const [hamachiIp, setHamachiIp] = useState<string | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updatingPercent, setUpdatingPercent] = useState<number | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
 
   // Modals
   const [settingsModal, setSettingsModal] = useState<SettingsTab | null>(null);
@@ -173,6 +174,7 @@ export default function App() {
         const update = await check();
         if (active && update) {
           setAvailableUpdate(update);
+          setShowUpdateModal(true);
         }
       } catch {
         // ignore when offline or no release is published yet
@@ -206,6 +208,7 @@ export default function App() {
       await relaunch();
     } catch (e) {
       setUpdatingPercent(null);
+      setShowUpdateModal(false);
       setError(`アップデートに失敗しました: ${String(e)}`);
     }
   }
@@ -522,7 +525,7 @@ export default function App() {
         onSelectProfile={handleSelectProfile}
         onOpenAddModal={() => setShowAddModal(true)}
         onOpenProfileModal={() => setShowProfileModal(true)}
-        onInstallUpdate={handleInstallUpdate}
+        onInstallUpdate={() => setShowUpdateModal(true)}
       />
 
       {activeProfile && (
@@ -586,6 +589,55 @@ export default function App() {
           code={inviteCode}
           onClose={() => setInviteCode(null)}
         />
+      )}
+
+      {showUpdateModal && availableUpdate && !isBusy && !isSelfHosting && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (updatingPercent === null) setShowUpdateModal(false);
+          }}
+        >
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-title">v{availableUpdate.version} が利用可能です</div>
+            {updatingPercent !== null ? (
+              <div className="progress-wrap">
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{ width: `${updatingPercent}%` }}
+                  />
+                </div>
+                <div className="progress-label">
+                  <span>更新をダウンロード中...</span>
+                  <span>{updatingPercent}%</span>
+                </div>
+              </div>
+            ) : (
+              <div className="modal-body">
+                新しいバージョンに更新して再起動しますか？
+              </div>
+            )}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowUpdateModal(false)}
+                disabled={updatingPercent !== null}
+              >
+                後で
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-modal-save"
+                onClick={handleInstallUpdate}
+                disabled={updatingPercent !== null}
+              >
+                {updatingPercent !== null ? "更新中..." : "今すぐ更新"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {closePrompt && (
